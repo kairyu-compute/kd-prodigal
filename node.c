@@ -4,6 +4,11 @@
 
     Code Author:  Doug Hyatt
 
+    Modified in TervurenCDS 0.1.0rc1 (2026): dynamic node buffer growth,
+    invariant ORF GC skipping in score_nodes_ex, cached length-factor lookup
+    in raw_coding_score, 64-bit register window in find_best_upstream_motif,
+    and warning-clean formatting in write_start_file.
+
     This program is free software: you can redistribute it and/or modify
     it under the terms of the GNU General Public License as published by
     the Free Software Foundation, either version 3 of the License, or
@@ -25,150 +30,197 @@
   run off the edge, in which case they only have to be 50bp.
 *******************************************************************************/
 
-int add_nodes(unsigned char *seq, unsigned char *rseq, int slen, struct _node
-              *nodes, int closed, mask *mlist, int nm, struct _training
-              *tinf) {
+static struct _node *ensure_node_cap(struct _node **nodes_ptr, int *nodes_cap,
+                                     int nn) {
+  if(nodes_cap != NULL && nn + 8 >= *nodes_cap) {
+    int old_cap = *nodes_cap;
+    int new_cap = (old_cap < 1024) ? 2048 : old_cap * 2;
+    struct _node *tmp = (struct _node *)realloc(
+        *nodes_ptr, (size_t)new_cap * sizeof(struct _node));
+    if(tmp == NULL) {
+      fprintf(stderr, "Realloc failed on nodes\n\n");
+      exit(11);
+    }
+    memset(tmp + old_cap, 0,
+           (size_t)(new_cap - old_cap) * sizeof(struct _node));
+    *nodes_ptr = tmp;
+    *nodes_cap = new_cap;
+  }
+  return *nodes_ptr;
+}
+
+static int add_nodes_impl(unsigned char *seq, unsigned char *rseq, int slen,
+                          struct _node **nodes_ptr, int *nodes_cap,
+                          int closed, mask *mlist, int nm,
+                          struct _training *tinf) {
+  struct _node *nodes = *nodes_ptr;
   int i, nn = 0, last[3], saw_start[3], min_dist[3];
   int slmod = 0;
 
   /* Forward strand nodes */
-  slmod = slen%3;
+  slmod = slen % 3;
   for(i = 0; i < 3; i++) {
-    last[(i+slmod)%3] = slen+i; 
-    saw_start[i%3] = 0;
-    min_dist[i%3] = MIN_EDGE_GENE;
-    if(closed == 0) while(last[(i+slmod)%3]+2 > slen-1) last[(i+slmod)%3]-=3;
+    last[(i + slmod) % 3] = slen + i;
+    saw_start[i % 3] = 0;
+    min_dist[i % 3] = MIN_EDGE_GENE;
+    if(closed == 0) while(last[(i + slmod) % 3] + 2 > slen - 1) last[(i + slmod) % 3] -= 3;
   }
-  for(i = slen-3; i >= 0; i--) {
-    if(is_stop(seq, i, tinf)==1) {
-      if(saw_start[i%3] == 1) {
-        if(is_stop(seq, last[i%3], tinf) == 0) nodes[nn].edge = 1;
-        nodes[nn].ndx = last[i%3]; 
+  for(i = slen - 3; i >= 0; i--) {
+    if(is_stop(seq, i, tinf) == 1) {
+      if(saw_start[i % 3] == 1) {
+        nodes = ensure_node_cap(nodes_ptr, nodes_cap, nn);
+        if(is_stop(seq, last[i % 3], tinf) == 0) nodes[nn].edge = 1;
+        nodes[nn].ndx = last[i % 3];
         nodes[nn].type = STOP;
-        nodes[nn].strand = 1; 
+        nodes[nn].strand = 1;
         nodes[nn++].stop_val = i;
       }
-      min_dist[i%3] = MIN_GENE;
-      last[i%3]=i; 
-      saw_start[i%3] = 0;
+      min_dist[i % 3] = MIN_GENE;
+      last[i % 3] = i;
+      saw_start[i % 3] = 0;
       continue;
     }
-    if(last[i%3] >= slen) continue;
-     
-    if(is_start(seq, i, tinf) == 1 && is_atg(seq, i)==1 && ((last[i%3]-i+3)
-            >= min_dist[i%3]) && cross_mask(i, last[i%3], mlist, nm) == 0) {
-      nodes[nn].ndx = i; 
-      nodes[nn].type = ATG; 
-      saw_start[i%3] = 1;
-      nodes[nn].stop_val = last[i%3]; 
+    if(last[i % 3] >= slen) continue;
+
+    if(is_start(seq, i, tinf) == 1 && is_atg(seq, i) == 1 && ((last[i % 3] - i + 3)
+            >= min_dist[i % 3]) && cross_mask(i, last[i % 3], mlist, nm) == 0) {
+      nodes = ensure_node_cap(nodes_ptr, nodes_cap, nn);
+      nodes[nn].ndx = i;
+      nodes[nn].type = ATG;
+      saw_start[i % 3] = 1;
+      nodes[nn].stop_val = last[i % 3];
       nodes[nn++].strand = 1;
     }
-    else if(is_start(seq, i, tinf) == 1 && is_gtg(seq, i)==1 && ((last[i%3]-i+3)
-            >= min_dist[i%3]) && cross_mask(i, last[i%3], mlist, nm) == 0) {
-      nodes[nn].ndx = i; 
-      nodes[nn].type = GTG; 
-      saw_start[i%3] = 1;
-      nodes[nn].stop_val = last[i%3]; 
+    else if(is_start(seq, i, tinf) == 1 && is_gtg(seq, i) == 1 && ((last[i % 3] - i + 3)
+            >= min_dist[i % 3]) && cross_mask(i, last[i % 3], mlist, nm) == 0) {
+      nodes = ensure_node_cap(nodes_ptr, nodes_cap, nn);
+      nodes[nn].ndx = i;
+      nodes[nn].type = GTG;
+      saw_start[i % 3] = 1;
+      nodes[nn].stop_val = last[i % 3];
       nodes[nn++].strand = 1;
     }
-    else if(is_start(seq, i, tinf) == 1 && is_ttg(seq, i)==1 && ((last[i%3]-i+3)
-            >= min_dist[i%3]) && cross_mask(i, last[i%3], mlist, nm) == 0) {
-      nodes[nn].ndx = i; 
-      nodes[nn].type = TTG; 
-      saw_start[i%3] = 1;
-      nodes[nn].stop_val = last[i%3]; 
+    else if(is_start(seq, i, tinf) == 1 && is_ttg(seq, i) == 1 && ((last[i % 3] - i + 3)
+            >= min_dist[i % 3]) && cross_mask(i, last[i % 3], mlist, nm) == 0) {
+      nodes = ensure_node_cap(nodes_ptr, nodes_cap, nn);
+      nodes[nn].ndx = i;
+      nodes[nn].type = TTG;
+      saw_start[i % 3] = 1;
+      nodes[nn].stop_val = last[i % 3];
       nodes[nn++].strand = 1;
     }
-    else if(i <= 2 && closed == 0 && ((last[i%3]-i) > MIN_EDGE_GENE) &&
-            cross_mask(i, last[i%3], mlist, nm) == 0) {
-      nodes[nn].ndx = i; 
-      nodes[nn].type = ATG; 
-      saw_start[i%3] = 1;
-      nodes[nn].edge = 1; 
-      nodes[nn].stop_val = last[i%3];
+    else if(i <= 2 && closed == 0 && ((last[i % 3] - i) > MIN_EDGE_GENE) &&
+            cross_mask(i, last[i % 3], mlist, nm) == 0) {
+      nodes = ensure_node_cap(nodes_ptr, nodes_cap, nn);
+      nodes[nn].ndx = i;
+      nodes[nn].type = ATG;
+      saw_start[i % 3] = 1;
+      nodes[nn].edge = 1;
+      nodes[nn].stop_val = last[i % 3];
       nodes[nn++].strand = 1;
     }
   }
   for(i = 0; i < 3; i++) {
-    if(saw_start[i%3] == 1) {
-      if(is_stop(seq, last[i%3], tinf) == 0) nodes[nn].edge = 1;
-      nodes[nn].ndx = last[i%3]; 
+    if(saw_start[i % 3] == 1) {
+      nodes = ensure_node_cap(nodes_ptr, nodes_cap, nn);
+      if(is_stop(seq, last[i % 3], tinf) == 0) nodes[nn].edge = 1;
+      nodes[nn].ndx = last[i % 3];
       nodes[nn].type = STOP;
-      nodes[nn].strand = 1; 
-      nodes[nn++].stop_val = i-6;
+      nodes[nn].strand = 1;
+      nodes[nn++].stop_val = i - 6;
     }
   }
 
   /* Reverse strand nodes */
   for(i = 0; i < 3; i++) {
-    last[(i+slmod)%3] = slen+i; 
-    saw_start[i%3] = 0;
-    min_dist[i%3] = MIN_EDGE_GENE;
-    if(closed == 0) while(last[(i+slmod)%3]+2 > slen-1) last[(i+slmod)%3]-=3;
+    last[(i + slmod) % 3] = slen + i;
+    saw_start[i % 3] = 0;
+    min_dist[i % 3] = MIN_EDGE_GENE;
+    if(closed == 0) while(last[(i + slmod) % 3] + 2 > slen - 1) last[(i + slmod) % 3] -= 3;
   }
-  for(i = slen-3; i >= 0; i--) {
-    if(is_stop(rseq, i, tinf)==1) {
-      if(saw_start[i%3] == 1) {
-        if(is_stop(rseq, last[i%3], tinf) == 0) nodes[nn].edge = 1;
-        nodes[nn].ndx = slen-last[i%3]-1; 
+  for(i = slen - 3; i >= 0; i--) {
+    if(is_stop(rseq, i, tinf) == 1) {
+      if(saw_start[i % 3] == 1) {
+        nodes = ensure_node_cap(nodes_ptr, nodes_cap, nn);
+        if(is_stop(rseq, last[i % 3], tinf) == 0) nodes[nn].edge = 1;
+        nodes[nn].ndx = slen - last[i % 3] - 1;
         nodes[nn].type = STOP;
-        nodes[nn].strand = -1; 
-        nodes[nn++].stop_val = slen-i-1;
+        nodes[nn].strand = -1;
+        nodes[nn++].stop_val = slen - i - 1;
       }
-      min_dist[i%3] = MIN_GENE;
-      last[i%3]=i; 
-      saw_start[i%3] = 0;
+      min_dist[i % 3] = MIN_GENE;
+      last[i % 3] = i;
+      saw_start[i % 3] = 0;
       continue;
     }
-    if(last[i%3] >= slen) continue;
+    if(last[i % 3] >= slen) continue;
 
-    if(is_start(rseq, i, tinf) == 1 && is_atg(rseq, i)==1 && ((last[i%3]-i+3)
-       >= min_dist[i%3]) && cross_mask(slen-last[i%3]-1, slen-i-1, mlist, nm) ==
+    if(is_start(rseq, i, tinf) == 1 && is_atg(rseq, i) == 1 && ((last[i % 3] - i + 3)
+       >= min_dist[i % 3]) && cross_mask(slen - last[i % 3] - 1, slen - i - 1, mlist, nm) ==
        0) {
-      nodes[nn].ndx = slen - i - 1; 
-      nodes[nn].type = ATG; 
-      saw_start[i%3] = 1;
-      nodes[nn].stop_val = slen-last[i%3]-1; 
+      nodes = ensure_node_cap(nodes_ptr, nodes_cap, nn);
+      nodes[nn].ndx = slen - i - 1;
+      nodes[nn].type = ATG;
+      saw_start[i % 3] = 1;
+      nodes[nn].stop_val = slen - last[i % 3] - 1;
       nodes[nn++].strand = -1;
     }
-    else if(is_start(rseq, i, tinf) == 1 && is_gtg(rseq, i)==1 && 
-            ((last[i%3]-i+3) >= min_dist[i%3]) && cross_mask(slen-last[i%3]-1,
-            slen-i-1, mlist, nm) == 0) {
-      nodes[nn].ndx = slen - i - 1; 
-      nodes[nn].type = GTG; 
-      saw_start[i%3] = 1;
-      nodes[nn].stop_val = slen-last[i%3]-1; 
+    else if(is_start(rseq, i, tinf) == 1 && is_gtg(rseq, i) == 1 &&
+            ((last[i % 3] - i + 3) >= min_dist[i % 3]) && cross_mask(slen - last[i % 3] - 1,
+            slen - i - 1, mlist, nm) == 0) {
+      nodes = ensure_node_cap(nodes_ptr, nodes_cap, nn);
+      nodes[nn].ndx = slen - i - 1;
+      nodes[nn].type = GTG;
+      saw_start[i % 3] = 1;
+      nodes[nn].stop_val = slen - last[i % 3] - 1;
       nodes[nn++].strand = -1;
     }
-    else if(is_start(rseq, i, tinf) == 1 && is_ttg(rseq, i)==1 && 
-            ((last[i%3]-i+3) >= min_dist[i%3]) && cross_mask(slen-last[i%3]-1,
-            slen-i-1, mlist, nm) == 0) {
-      nodes[nn].ndx = slen - i - 1; 
-      nodes[nn].type = TTG; 
-      saw_start[i%3] = 1;
-      nodes[nn].stop_val = slen-last[i%3]-1; 
+    else if(is_start(rseq, i, tinf) == 1 && is_ttg(rseq, i) == 1 &&
+            ((last[i % 3] - i + 3) >= min_dist[i % 3]) && cross_mask(slen - last[i % 3] - 1,
+            slen - i - 1, mlist, nm) == 0) {
+      nodes = ensure_node_cap(nodes_ptr, nodes_cap, nn);
+      nodes[nn].ndx = slen - i - 1;
+      nodes[nn].type = TTG;
+      saw_start[i % 3] = 1;
+      nodes[nn].stop_val = slen - last[i % 3] - 1;
       nodes[nn++].strand = -1;
     }
-    else if(i <= 2 && closed == 0 && ((last[i%3]-i) > MIN_EDGE_GENE) &&
-            cross_mask(slen-last[i%3]-1, slen-i-1, mlist, nm) == 0) {
-      nodes[nn].ndx = slen - i - 1; 
-      nodes[nn].type = ATG; 
-      saw_start[i%3] = 1;
-      nodes[nn].edge = 1; 
-      nodes[nn].stop_val = slen-last[i%3]-1;
+    else if(i <= 2 && closed == 0 && ((last[i % 3] - i) > MIN_EDGE_GENE) &&
+            cross_mask(slen - last[i % 3] - 1, slen - i - 1, mlist, nm) == 0) {
+      nodes = ensure_node_cap(nodes_ptr, nodes_cap, nn);
+      nodes[nn].ndx = slen - i - 1;
+      nodes[nn].type = ATG;
+      saw_start[i % 3] = 1;
+      nodes[nn].edge = 1;
+      nodes[nn].stop_val = slen - last[i % 3] - 1;
       nodes[nn++].strand = -1;
     }
   }
   for(i = 0; i < 3; i++) {
-    if(saw_start[i%3] == 1) {
-      if(is_stop(rseq, last[i%3], tinf) == 0) nodes[nn].edge = 1;
-      nodes[nn].ndx = slen - last[i%3] - 1; 
+    if(saw_start[i % 3] == 1) {
+      nodes = ensure_node_cap(nodes_ptr, nodes_cap, nn);
+      if(is_stop(rseq, last[i % 3], tinf) == 0) nodes[nn].edge = 1;
+      nodes[nn].ndx = slen - last[i % 3] - 1;
       nodes[nn].type = STOP;
-      nodes[nn].strand = -1; 
-      nodes[nn++].stop_val = slen-i+5;
+      nodes[nn].strand = -1;
+      nodes[nn++].stop_val = slen - i + 5;
     }
   }
   return nn;
+}
+
+int add_nodes_grow(unsigned char *seq, unsigned char *rseq, int slen,
+                   struct _node **nodes_ptr, int *nodes_cap, int closed,
+                   mask *mlist, int nm, struct _training *tinf) {
+  return add_nodes_impl(seq, rseq, slen, nodes_ptr, nodes_cap, closed,
+                        mlist, nm, tinf);
+}
+
+int add_nodes(unsigned char *seq, unsigned char *rseq, int slen, struct _node
+              *nodes, int closed, mask *mlist, int nm, struct _training
+              *tinf) {
+  struct _node *ptr = nodes;
+  return add_nodes_impl(seq, rseq, slen, &ptr, NULL, closed, mlist, nm, tinf);
 }
 
 /* Simple routine to zero out the node scores */
@@ -375,11 +427,17 @@ void calc_dicodon_gene(struct _training *tinf, unsigned char *seq, unsigned
 void score_nodes(unsigned char *seq, unsigned char *rseq, int slen,
                  struct _node *nod, int nn, struct _training *tinf,
                  int closed, int is_meta) {
+  score_nodes_ex(seq, rseq, slen, nod, nn, tinf, closed, is_meta, 0);
+}
+
+void score_nodes_ex(unsigned char *seq, unsigned char *rseq, int slen,
+                    struct _node *nod, int nn, struct _training *tinf,
+                    int closed, int is_meta, int skip_orf_gc) {
   int i, j;
   double negf, posf, rbs1, rbs2, sd_score, edge_gene, min_meta_len;
 
   /* Step 1: Calculate raw coding potential for every start-stop pair. */
-  calc_orf_gc(seq, rseq, slen, nod, nn, tinf);
+  if(!skip_orf_gc) calc_orf_gc(seq, rseq, slen, nod, nn, tinf);
   raw_coding_score(seq, rseq, slen, nod, nn, tinf);
 
   /* Step 2: Calculate raw RBS Scores for every start node. */
@@ -487,7 +545,7 @@ void score_nodes(unsigned char *seq, unsigned char *rseq, int slen,
     /* genes are also penalized.                                  */
     /**************************************************************/
     if(is_meta == 1 && slen < 3000 && edge_gene == 0 && 
-       (nod[i].cscore < 5.0 || abs(nod[i].ndx-nod[i].stop_val < 120))) {
+       (nod[i].cscore < 5.0 || ((nod[i].ndx-nod[i].stop_val) < 120))) {
       nod[i].cscore -= META_PEN*dmax(0, (3000-slen)/2700.0);
     }
  
@@ -514,8 +572,8 @@ void score_nodes(unsigned char *seq, unsigned char *rseq, int slen,
       }
       else nod[i].sscore -= 0.5;
     }
-    else if(nod[i].cscore < 5.0 && is_meta == 1 && abs(nod[i].ndx-
-            nod[i].stop_val < 120) && nod[i].sscore < 0.0)
+    else if(nod[i].cscore < 5.0 && is_meta == 1 &&
+            ((nod[i].ndx-nod[i].stop_val) < 120) && nod[i].sscore < 0.0)
       nod[i].sscore -= tinf->st_wt; 
   }
 }
@@ -635,44 +693,64 @@ void raw_coding_score(unsigned char *seq, unsigned char *rseq, int slen, struct
 
   /* Third Pass: Add length-based factor to the score      */
   /* Penalize start nodes based on length to their left    */
-  for(i = 0; i < nn; i++) {
-    fr = (nod[i].ndx)%3;
-    if(nod[i].strand == 1 && nod[i].type == STOP) score[fr] = -10000.0;
-    else if(nod[i].strand == 1) {
-      gsize = ((float)(abs(nod[i].stop_val-nod[i].ndx)+3.0))/3.0;
-      if(gsize > 1000.0) {
-        lfac = log((1-pow(no_stop, 1000.0))/pow(no_stop, 1000.0));
-        lfac -= log((1-pow(no_stop, 80))/pow(no_stop, 80));
-        lfac *= (gsize - 80) / 920.0;
+  {
+    double lfac_base = log((1 - pow(no_stop, 80)) / pow(no_stop, 80));
+    double lfac_1000 = log((1 - pow(no_stop, 1000.0)) / pow(no_stop, 1000.0)) - lfac_base;
+    double lfac_cache[1001];
+    unsigned char lfac_valid[1001];
+    memset(lfac_valid, 0, sizeof(lfac_valid));
+
+    for(i = 0; i < nn; i++) {
+      fr = (nod[i].ndx)%3;
+      if(nod[i].strand == 1 && nod[i].type == STOP) score[fr] = -10000.0;
+      else if(nod[i].strand == 1) {
+        int diff = abs(nod[i].stop_val - nod[i].ndx) + 3;
+        gsize = ((float)(abs(nod[i].stop_val-nod[i].ndx)+3.0))/3.0;
+        if(gsize > 1000.0) {
+          lfac = lfac_1000 * ((gsize - 80) / 920.0);
+        }
+        else if(diff >= 0 && diff <= 3000 && (diff % 3) == 0) {
+          int cod = diff / 3;
+          if(!lfac_valid[cod]) {
+            lfac_cache[cod] = log((1 - pow(no_stop, gsize)) / pow(no_stop, gsize)) - lfac_base;
+            lfac_valid[cod] = 1;
+          }
+          lfac = lfac_cache[cod];
+        }
+        else {
+          lfac = log((1-pow(no_stop, gsize))/pow(no_stop, gsize)) - lfac_base;
+        }
+        if(lfac > score[fr]) score[fr] = lfac;
+        else lfac -= dmax(dmin(score[fr] - lfac, lfac), 0);
+        if(lfac > 3.0 && nod[i].cscore < 0.5*lfac) nod[i].cscore = 0.5*lfac;
+        nod[i].cscore += lfac;
       }
-      else {
-        lfac = log((1-pow(no_stop, gsize))/pow(no_stop, gsize));
-        lfac -= log((1-pow(no_stop, 80))/pow(no_stop, 80));
-      }
-      if(lfac > score[fr]) score[fr] = lfac;
-      else lfac -= dmax(dmin(score[fr] - lfac, lfac), 0);
-      if(lfac > 3.0 && nod[i].cscore < 0.5*lfac) nod[i].cscore = 0.5*lfac;
-      nod[i].cscore += lfac;
     }
-  }
-  for(i = nn-1; i >= 0; i--) {
-    fr = (nod[i].ndx)%3;
-    if(nod[i].strand == -1 && nod[i].type == STOP) score[fr] = -10000.0;
-    else if(nod[i].strand == -1) {
-      gsize = ((float)(abs(nod[i].stop_val-nod[i].ndx)+3.0))/3.0;
-      if(gsize > 1000.0) {
-        lfac = log((1-pow(no_stop, 1000.0))/pow(no_stop, 1000.0));
-        lfac -= log((1-pow(no_stop, 80))/pow(no_stop, 80));
-        lfac *= (gsize - 80) / 920.0;
+    for(i = nn-1; i >= 0; i--) {
+      fr = (nod[i].ndx)%3;
+      if(nod[i].strand == -1 && nod[i].type == STOP) score[fr] = -10000.0;
+      else if(nod[i].strand == -1) {
+        int diff = abs(nod[i].stop_val - nod[i].ndx) + 3;
+        gsize = ((float)(abs(nod[i].stop_val-nod[i].ndx)+3.0))/3.0;
+        if(gsize > 1000.0) {
+          lfac = lfac_1000 * ((gsize - 80) / 920.0);
+        }
+        else if(diff >= 0 && diff <= 3000 && (diff % 3) == 0) {
+          int cod = diff / 3;
+          if(!lfac_valid[cod]) {
+            lfac_cache[cod] = log((1 - pow(no_stop, gsize)) / pow(no_stop, gsize)) - lfac_base;
+            lfac_valid[cod] = 1;
+          }
+          lfac = lfac_cache[cod];
+        }
+        else {
+          lfac = log((1-pow(no_stop, gsize))/pow(no_stop, gsize)) - lfac_base;
+        }
+        if(lfac > score[fr]) score[fr] = lfac;
+        else lfac -= dmax(dmin(score[fr] - lfac, lfac), 0);
+        if(lfac > 3.0 && nod[i].cscore < 0.5*lfac) nod[i].cscore = 0.5*lfac;
+        nod[i].cscore += lfac;
       }
-      else {
-        lfac = log((1-pow(no_stop, gsize))/pow(no_stop, gsize));
-        lfac -= log((1-pow(no_stop, 80))/pow(no_stop, 80));
-      }
-      if(lfac > score[fr]) score[fr] = lfac;
-      else lfac -= dmax(dmin(score[fr] - lfac, lfac), 0);
-      if(lfac > 3.0 && nod[i].cscore < 0.5*lfac) nod[i].cscore = 0.5*lfac;
-      nod[i].cscore += lfac;
     }
   }
 }
@@ -1202,22 +1280,55 @@ void find_best_upstream_motif(struct _training *tinf, unsigned char *seq,
   if(nod->strand == 1) { wseq = seq; start = nod->ndx; }
   else { wseq = rseq; start = slen-1-nod->ndx; }
 
-  for(i = 3; i >= 0; i--) {
-    for(j = start-18-i; j <= start-6-i; j++) { 
-      if(j < 0) continue;
-      spacer = start-j-i-3;
-      if(j <= start-16-i) spacendx = 3;
-      else if(j <= start-14-i) spacendx = 2;
-      else if(j >= start-7-i) spacendx = 1;
-      else spacendx = 0;
-      index = mer_ndx(i+3, wseq, j);
-      score = tinf->mot_wt[i][spacendx][index];
-      if(score > max_sc) {
-        max_sc = score;
-        max_spacendx = spacendx;
-        max_spacer = spacer;
-        max_ndx = index;
-        max_len = i+3;
+  if(start >= 21) {
+    int base_pos = start - 21;
+    unsigned int b = (unsigned int)base_pos >> 2;
+    unsigned int shift = ((unsigned int)base_pos & 3u) << 1;
+    uint64_t win = ((uint64_t)wseq[b])
+                 | ((uint64_t)wseq[b + 1] << 8)
+                 | ((uint64_t)wseq[b + 2] << 16)
+                 | ((uint64_t)wseq[b + 3] << 24)
+                 | ((uint64_t)wseq[b + 4] << 32)
+                 | ((uint64_t)wseq[b + 5] << 40);
+    win >>= shift;
+    for(i = 3; i >= 0; i--) {
+      uint64_t mask_len = (1ULL << (2 * (i + 3))) - 1ULL;
+      for(j = start-18-i; j <= start-6-i; j++) {
+        spacer = start-j-i-3;
+        if(j <= start-16-i) spacendx = 3;
+        else if(j <= start-14-i) spacendx = 2;
+        else if(j >= start-7-i) spacendx = 1;
+        else spacendx = 0;
+        index = (int)((win >> (2 * (j - base_pos))) & mask_len);
+        score = tinf->mot_wt[i][spacendx][index];
+        if(score > max_sc) {
+          max_sc = score;
+          max_spacendx = spacendx;
+          max_spacer = spacer;
+          max_ndx = index;
+          max_len = i+3;
+        }
+      }
+    }
+  }
+  else {
+    for(i = 3; i >= 0; i--) {
+      for(j = start-18-i; j <= start-6-i; j++) {
+        if(j < 0) continue;
+        spacer = start-j-i-3;
+        if(j <= start-16-i) spacendx = 3;
+        else if(j <= start-14-i) spacendx = 2;
+        else if(j >= start-7-i) spacendx = 1;
+        else spacendx = 0;
+        index = mer_ndx(i+3, wseq, j);
+        score = tinf->mot_wt[i][spacendx][index];
+        if(score > max_sc) {
+          max_sc = score;
+          max_spacendx = spacendx;
+          max_spacer = spacer;
+          max_ndx = index;
+          max_len = i+3;
+        }
       }
     }
   }
@@ -1367,38 +1478,7 @@ for(i = 0; i < 4; i++) for(j = 0; j < 4; j++) for(k = 0; k < 4096; k++) {
 }
 
 
-/*******************************************************************************
-  When connecting two genes, we add a bonus for the -1 and -4 base overlaps on
-  the same strand, which often signify an operon and negate the need for an
-  RBS for the second gene.  In addition, we add a slight bonus when genes are
-  close and a slight penalty when switching strands or having a large
-  intergenic space.
-*******************************************************************************/
-double intergenic_mod(struct _node *n1, struct _node *n2, struct _training
-                      *tinf) {
-  int dist;
-  double rval = 0.0, ovlp = 0.0;
-  if((n1->strand == 1 && n2->strand == 1 &&
-     (n1->ndx + 2 == n2->ndx || n1->ndx - 1 == n2->ndx)) ||
-    (n1->strand == -1 && n2->strand == -1 &&
-     (n1->ndx + 2 == n2->ndx || n1->ndx - 1 == n2->ndx))) {
-    if(n1->strand == 1 && n2->rscore < 0) rval -= n2->rscore;
-    if(n1->strand == -1 && n1->rscore < 0) rval -= n1->rscore;
-    if(n1->strand == 1 && n2->uscore < 0) rval -= n2->uscore;
-    if(n1->strand == -1 && n1->uscore < 0) rval -= n1->uscore;
-  }
-  dist = abs(n1->ndx-n2->ndx);
-  if(n1->strand == 1 && n2->strand == 1 && n1->ndx+2 >= n2->ndx) ovlp = 1;
-  else if(n1->strand == -1 && n2->strand == -1 && n1->ndx >= n2->ndx+2)
-    ovlp = 1;
-  if(dist > 3*OPER_DIST || n1->strand != n2->strand) {
-    rval -= 0.15 * tinf->st_wt;
-  }
-  else if((dist <= OPER_DIST && ovlp == 0) || dist < 0.25*OPER_DIST) {
-    rval += (2.0 - (double)(dist)/OPER_DIST) * 0.15 * tinf->st_wt;
-  }
-  return rval;
-}
+/* intergenic_mod is defined static inline in node.h */
 
 /*******************************************************************************
   Write detailed scoring information about every single possible gene.  Only
@@ -1409,81 +1489,43 @@ void write_start_file(FILE *fh, struct _node *nod, int nn, struct _training
                       char *version, char *header) {
   int i, prev_stop = -1, prev_strand = 0, st_type;
   double rbs1, rbs2;
-  char sd_string[28][100], sd_spacer[28][20], qt[10];
-  char type_string[4][5] = { "ATG", "GTG", "TTG" , "Edge" };
+  char qt[10];
+  static const char * const type_string[4] = { "ATG", "GTG", "TTG" , "Edge" };
+  static const char * const sd_string[28] = {
+    "None", "GGA/GAG/AGG", "3Base/5BMM", "4Base/6BMM", "AGxAG",
+    "AGxAG", "GGA/GAG/AGG", "GGxGG", "GGxGG", "AGxAG",
+    "AGGAG(G)/GGAGG", "AGGA/GGAG/GAGG", "AGGA/GGAG/GAGG", "GGA/GAG/AGG",
+    "GGxGG", "AGGA", "GGAG/GAGG", "AGxAGG/AGGxGG", "AGxAGG/AGGxGG",
+    "AGxAGG/AGGxGG", "AGGAG/GGAGG", "AGGAG", "AGGAG", "GGAGG",
+    "GGAGG", "AGGAGG", "AGGAGG", "AGGAGG"
+  };
+  static const char * const sd_spacer[28] = {
+    "None", "3-4bp", "13-15bp", "13-15bp", "11-12bp",
+    "3-4bp", "11-12bp", "11-12bp", "3-4bp", "5-10bp",
+    "13-15bp", "3-4bp", "11-12bp", "5-10bp",
+    "5-10bp", "5-10bp", "5-10bp", "11-12bp", "3-4bp",
+    "5-10bp", "11-12bp", "3-4bp", "5-10bp", "3-4bp",
+    "5-10bp", "11-12bp", "3-4bp", "5-10bp"
+  };
   char seq_data[MAX_LINE*2], run_data[MAX_LINE];
 
   /* Initialize sequence data */
-  sprintf(seq_data, "seqnum=%d;seqlen=%d;seqhdr=\"%s\"", sctr, slen, header);
+  snprintf(seq_data, sizeof(seq_data), "seqnum=%d;seqlen=%d;seqhdr=\"%s\"",
+           sctr, slen, header);
 
   /* Initialize run data string */
   if(is_meta == 0) {
-    sprintf(run_data, "version=Prodigal.v%s;run_type=Single;", version);
-    sprintf(run_data, "%smodel=\"Ab initio\";", run_data);
+    snprintf(run_data, sizeof(run_data),
+             "version=Prodigal.v%s;run_type=Single;model=\"Ab initio\";"
+             "gc_cont=%.2f;transl_table=%d;uses_sd=%d",
+             version, tinf->gc*100.0, tinf->trans_table, tinf->uses_sd);
   }
   else {
-    sprintf(run_data, "version=Prodigal.v%s;run_type=Metagenomic;", version);
-    sprintf(run_data, "%smodel=\"%s\";", run_data, mdesc);
+    snprintf(run_data, sizeof(run_data),
+             "version=Prodigal.v%s;run_type=Metagenomic;model=\"%s\";"
+             "gc_cont=%.2f;transl_table=%d;uses_sd=%d",
+             version, mdesc, tinf->gc*100.0, tinf->trans_table, tinf->uses_sd);
   }
-  sprintf(run_data, "%sgc_cont=%.2f;transl_table=%d;uses_sd=%d", run_data,
-          tinf->gc*100.0, tinf->trans_table, tinf->uses_sd);
- 
-  strcpy(sd_string[0], "None");
-  strcpy(sd_spacer[0], "None");
-  strcpy(sd_string[1], "GGA/GAG/AGG");
-  strcpy(sd_spacer[1], "3-4bp");
-  strcpy(sd_string[2], "3Base/5BMM");
-  strcpy(sd_spacer[2], "13-15bp");
-  strcpy(sd_string[3], "4Base/6BMM");
-  strcpy(sd_spacer[3], "13-15bp");
-  strcpy(sd_string[4], "AGxAG");
-  strcpy(sd_spacer[4], "11-12bp");
-  strcpy(sd_string[5], "AGxAG");
-  strcpy(sd_spacer[5], "3-4bp");
-  strcpy(sd_string[6], "GGA/GAG/AGG");
-  strcpy(sd_spacer[6], "11-12bp");
-  strcpy(sd_string[7], "GGxGG");
-  strcpy(sd_spacer[7], "11-12bp");
-  strcpy(sd_string[8], "GGxGG");
-  strcpy(sd_spacer[8], "3-4bp");
-  strcpy(sd_string[9], "AGxAG");
-  strcpy(sd_spacer[9], "5-10bp");
-  strcpy(sd_string[10], "AGGAG(G)/GGAGG");
-  strcpy(sd_spacer[10], "13-15bp");
-  strcpy(sd_string[11], "AGGA/GGAG/GAGG");
-  strcpy(sd_spacer[11], "3-4bp");
-  strcpy(sd_string[12], "AGGA/GGAG/GAGG");
-  strcpy(sd_spacer[12], "11-12bp");
-  strcpy(sd_string[13], "GGA/GAG/AGG");
-  strcpy(sd_spacer[13], "5-10bp");
-  strcpy(sd_string[14], "GGxGG");
-  strcpy(sd_spacer[14], "5-10bp");
-  strcpy(sd_string[15], "AGGA");
-  strcpy(sd_spacer[15], "5-10bp");
-  strcpy(sd_string[16], "GGAG/GAGG");
-  strcpy(sd_spacer[16], "5-10bp");
-  strcpy(sd_string[17], "AGxAGG/AGGxGG");
-  strcpy(sd_spacer[17], "11-12bp");
-  strcpy(sd_string[18], "AGxAGG/AGGxGG");
-  strcpy(sd_spacer[18], "3-4bp");
-  strcpy(sd_string[19], "AGxAGG/AGGxGG");
-  strcpy(sd_spacer[19], "5-10bp");
-  strcpy(sd_string[20], "AGGAG/GGAGG");
-  strcpy(sd_spacer[20], "11-12bp");
-  strcpy(sd_string[21], "AGGAG");
-  strcpy(sd_spacer[21], "3-4bp");
-  strcpy(sd_string[22], "AGGAG");
-  strcpy(sd_spacer[22], "5-10bp");
-  strcpy(sd_string[23], "GGAGG");
-  strcpy(sd_spacer[23], "3-4bp");
-  strcpy(sd_string[24], "GGAGG");
-  strcpy(sd_spacer[24], "5-10bp");
-  strcpy(sd_string[25], "AGGAGG");
-  strcpy(sd_spacer[25], "11-12bp");
-  strcpy(sd_string[26], "AGGAGG");
-  strcpy(sd_spacer[26], "3-4bp");
-  strcpy(sd_string[27], "AGGAGG");
-  strcpy(sd_spacer[27], "5-10bp");
 
   qsort(nod, nn, sizeof(struct _node), &stopcmp_nodes);
 

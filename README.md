@@ -1,53 +1,87 @@
-[![Prodigal Logo](http://i57.tinypic.com/n3rygn.png)](http://prodigal.ornl.gov/)
+# TervurenCDS 0.1.0rc1
 
-  Fast, reliable protein-coding gene prediction for prokaryotic genomes.
+TervurenCDS is a multi-threaded, ARM64/x86_64-optimized `GPL-3.0` flavor of
+upstream [`hyattpd/Prodigal v2.6.3`](https://github.com/hyattpd/Prodigal)
+(commit `004218fbeb2cf54fe12d88ec2eede6a27d70ebf7`, Copyright (C) 2007-2016
+University of Tennessee / UT-Battelle, Code Author: Doug Hyatt).
+
+TervurenCDS preserves 100% of upstream Prodigal v2.6.3 CLI options and produces
+byte-for-byte identical GFF3 (`-f gff`), GenBank (`-f gbk`), SCO (`-f sco`),
+protein (`.faa`, `-a`), nucleotide (`.fna`, `-d`), and potential start/score
+(`-s`) outputs while adding multi-threaded multi-contig execution, bounded
+memory batching, native `libdeflate` `.fa.gz` input reading, and fast inline
+2-bit sequence scoring.
+
+## Key Enhancements over Stock Prodigal v2.6.3
+
+- **Multi-threaded multi-contig execution (`-T <threads>` / `--threads <threads>`)**:
+  Runs a persistent `pthreads` worker pool with dynamic work stealing across
+  contigs in both metagenomic (`-p meta`) and multi-contig single-genome
+  (`-p single`, after shared training) modes. Outputs are buffered per contig
+  and merged in strict input contig order, guaranteeing 0 byte diffs vs
+  single-threaded stock Prodigal v2.6.3.
+- **Native `libdeflate` `.fa.gz` direct input reading**:
+  Automatically detects single-member gzip and multi-member BGZF inputs by magic
+  bytes (`0x1f 0x8b`) on both `-i <file.fa.gz>` and `stdin`, decompressing with
+  `libdeflate` (falling back cleanly to `zlib` when built with
+  `USE_LIBDEFLATE=0`, or plain-only with `USE_LIBDEFLATE=0 USE_ZLIB=0`).
+- **Advisory `--memory-budget <SIZE>` cap and compact allocations**:
+  Replaces Prodigal's static 70+ MiB upfront per-run buffers with dynamically
+  sized per-contig sequence, node, and gene buffers, and bounds concurrent
+  contig batch memory and worker concurrency via `--memory-budget <SIZE>`
+  (for example, `64M`, `256M`, `1G`).
+- **Single-thread core speedups with bit-exact parity**:
+  Prunes exact dynamic-programming predecessor scans in `dprog()` using
+  strand/frame index lists plus an `O(1)` monotonic deque for `5'rev->5'fwd`
+  transitions (with order-independent exact tie-breaking), inlines 2-bit bitmap
+  and k-mer/codon lookups, skips redundant invariant ORF GC recomputation
+  across metagenomic bins sharing a translation table, caches codon-length
+  `pow`/`log` factors, and uses a 64-bit upstream register window for non-SD
+  motif scanning.
+- **Portable C11 `-O3` compilation**:
+  Compiles with zero warnings under Apple clang 21 (macOS ARM64) and GCC 14
+  (Linux ARM64 and x86_64) using `-std=c11 -pedantic -Wall -O3`.
+
+## Build
 
 ```bash
-prodigal -i my.genome.fna -o my.genes -a my.proteins.faa
-prodigal -i my.metagenome.fna -o my.genes -a my.proteins.faa -p meta
-prodigal -h
+# Default build (auto-detects libdeflate; falls back cleanly to zlib)
+make tervurencds
+
+# Force zlib fallback build without libdeflate
+make distclean && make USE_LIBDEFLATE=0 tervurencds
 ```
 
-### New in 2.6.3 (February 2016)
-  * Fixed a bug in protein translation output of partial genes where TTG/GTG
-codons were being incorrectly translated to methionine.
-
-### Getting Started
-
-Prodigal consists of a single binary, which is provided for Linux, Mac OS X, and Windows with each official release.  You can also install from source (you will need Cygwin or MinGW on Windows) as follows:
+## Usage
 
 ```bash
-$ make install
+# Single prokaryotic genome (plain or .fa.gz)
+./tervurencds -i genome.fa -f gff -o genes.gff -a proteins.faa -d genes.fna
+
+# Multi-threaded metagenome gene calling on plain or gzipped FASTA
+./tervurencds -i metagenome.fa.gz -p meta -T 8 --memory-budget 256M \
+  -f gff -o meta.gff -a meta.faa -d meta.fna
+
+# Show all options (including all upstream Prodigal v2.6.3 flags)
+./tervurencds -h
 ```
 
-  For more detail, see [Installing Prodigal](https://www.github.com/hyattpd/Prodigal/wiki/installation).
+Note on `-t` vs `-T`: lowercase `-t <training_file>` preserves upstream Prodigal
+training file reading/writing; uppercase `-T <threads>` (alias `--threads`)
+sets worker thread count.
 
-  To see a complete list of options:
+## Differential Parity Verification
 
 ```bash
-$ prodigal -h
+python3 tests/ci_tervurencds_parity.py \
+  --stock /path/to/stock-prodigal \
+  --tervurencds ./tervurencds
 ```
 
-### Features
+## License and Attribution
 
-  * **Predicts protein-coding genes**: Prodigal provides fast, accurate protein-coding gene predictions in GFF3, Genbank, or Sequin table format.
-  * **Handles draft genomes and metagenomes**: Prodigal runs smoothly on finished genomes, draft genomes, and metagenomes.
-  * **Runs quickly**: Prodigal analyzes the *E. coli K-12* genome in 10 seconds on a modern MacBook Pro.
-  * **Runs unsupervised**: Prodigal is an unsupervised machine learning algorithm.  It does not need to be provided with any training data, and instead automatically learns the properties of the genome from the sequence itself, including RBS motif usage, start codon usage, and coding statistics.
-  * **Handles gaps and partial genes**: The user can specify if Prodigal should build genes across runs of N's as well as how to handle genes at the edges of contigs.
-  * **Identifies translation initiation sites**: Prodigal predicts the correct translation initiation site for most genes, and can output information about every potential start site in the genome, including confidence score, RBS motif, and much more.
-
-### More Information
-
-  * [Website](http://prodigal.ornl.gov/)
-  * [Wiki Documentation](https://github.com/hyattpd/prodigal/wiki)
-  * [Options Cheat Sheet](https://github.com/hyattpd/prodigal/wiki#cheat-sheet)
-  * [Google Discussion Group](https://groups.google.com/group/prodigal-discuss)
-
-#### Contributors
-
- * Author: [Doug Hyatt](https://github.com/hyattpd/)
-
-#### License
-
-  [GPL](LICENSE)
+TervurenCDS is distributed under the GNU General Public License v3.0 or later
+([LICENSE](LICENSE)), preserving all upstream copyright notices from University
+of Tennessee / UT-Battelle and Doug Hyatt. See
+[THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md) for linked library licenses
+(`libdeflate` MIT, `zlib` Zlib License).

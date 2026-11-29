@@ -4,6 +4,9 @@
 
     Code Author:  Doug Hyatt
 
+    Modified in TervurenCDS 0.1.0rc1 (2026): dynamic gene buffer growth,
+    static const SD lookup tables, and non-overlapping snprintf formatting.
+
     This program is free software: you can redistribute it and/or modify
     it under the terms of the GNU General Public License as published by
     the Free Software Foundation, either version 3 of the License, or
@@ -22,8 +25,10 @@
 
 /* Copies genes from the dynamic programming to a final array */
 
-int add_genes(struct _gene *glist, struct _node *nod, int dbeg) {
+static int add_genes_impl(struct _gene **glist_ptr, int *genes_cap,
+                          struct _node *nod, int dbeg) {
   int path, ctr;
+  struct _gene *glist = *glist_ptr;
 
   if(dbeg == -1) return 0;
   path = dbeg; ctr = 0;
@@ -31,6 +36,22 @@ int add_genes(struct _gene *glist, struct _node *nod, int dbeg) {
 
   while(path != -1) {
     if(nod[path].elim == 1) { path = nod[path].tracef; continue; }
+    if(genes_cap != NULL && ctr + 1 >= *genes_cap && *genes_cap < MAX_GENES) {
+      int new_cap = (*genes_cap < 512) ? 1024 : (*genes_cap * 2);
+      struct _gene *tmp;
+      if(new_cap > MAX_GENES) new_cap = MAX_GENES;
+      tmp = (struct _gene *)realloc(
+          *glist_ptr, (size_t)new_cap * sizeof(struct _gene));
+      if(tmp == NULL) {
+        fprintf(stderr, "Realloc failed on genes\n\n");
+        exit(11);
+      }
+      memset(tmp + *genes_cap, 0,
+             (size_t)(new_cap - *genes_cap) * sizeof(struct _gene));
+      *glist_ptr = tmp;
+      *genes_cap = new_cap;
+      glist = tmp;
+    }
     if(nod[path].strand == 1 && nod[path].type != STOP) {
       glist[ctr].begin = nod[path].ndx+1;
       glist[ctr].start_ndx = path;
@@ -56,6 +77,16 @@ int add_genes(struct _gene *glist, struct _node *nod, int dbeg) {
     }
   }
   return ctr;
+}
+
+int add_genes_grow(struct _gene **glist_ptr, int *genes_cap,
+                   struct _node *nod, int dbeg) {
+  return add_genes_impl(glist_ptr, genes_cap, nod, dbeg);
+}
+
+int add_genes(struct _gene *glist, struct _node *nod, int dbeg) {
+  struct _gene *ptr = glist;
+  return add_genes_impl(&ptr, NULL, nod, dbeg);
 }
 
 /*******************************************************************************
@@ -198,68 +229,27 @@ void record_gene_data(struct _gene *genes, int ng, struct _node *nod,
 
   int i, ndx, sndx, partial_left, partial_right, st_type;
   double rbs1, rbs2, confidence;
-  char sd_string[28][100], sd_spacer[28][20], qt[10];
-  char type_string[4][5] = { "ATG", "GTG", "TTG" , "Edge" };
-
-  /* Initialize RBS string information for default SD */
-  strcpy(sd_string[0], "None");
-  strcpy(sd_spacer[0], "None");
-  strcpy(sd_string[1], "GGA/GAG/AGG");
-  strcpy(sd_spacer[1], "3-4bp");
-  strcpy(sd_string[2], "3Base/5BMM");
-  strcpy(sd_spacer[2], "13-15bp");
-  strcpy(sd_string[3], "4Base/6BMM");
-  strcpy(sd_spacer[3], "13-15bp");
-  strcpy(sd_string[4], "AGxAG");
-  strcpy(sd_spacer[4], "11-12bp");
-  strcpy(sd_string[5], "AGxAG");
-  strcpy(sd_spacer[5], "3-4bp");
-  strcpy(sd_string[6], "GGA/GAG/AGG");
-  strcpy(sd_spacer[6], "11-12bp");
-  strcpy(sd_string[7], "GGxGG");
-  strcpy(sd_spacer[7], "11-12bp");
-  strcpy(sd_string[8], "GGxGG");
-  strcpy(sd_spacer[8], "3-4bp");
-  strcpy(sd_string[9], "AGxAG");
-  strcpy(sd_spacer[9], "5-10bp");
-  strcpy(sd_string[10], "AGGAG(G)/GGAGG");
-  strcpy(sd_spacer[10], "13-15bp");
-  strcpy(sd_string[11], "AGGA/GGAG/GAGG");
-  strcpy(sd_spacer[11], "3-4bp");
-  strcpy(sd_string[12], "AGGA/GGAG/GAGG");
-  strcpy(sd_spacer[12], "11-12bp");
-  strcpy(sd_string[13], "GGA/GAG/AGG");
-  strcpy(sd_spacer[13], "5-10bp");
-  strcpy(sd_string[14], "GGxGG");
-  strcpy(sd_spacer[14], "5-10bp");
-  strcpy(sd_string[15], "AGGA");
-  strcpy(sd_spacer[15], "5-10bp");
-  strcpy(sd_string[16], "GGAG/GAGG");
-  strcpy(sd_spacer[16], "5-10bp");
-  strcpy(sd_string[17], "AGxAGG/AGGxGG");
-  strcpy(sd_spacer[17], "11-12bp");
-  strcpy(sd_string[18], "AGxAGG/AGGxGG");
-  strcpy(sd_spacer[18], "3-4bp");
-  strcpy(sd_string[19], "AGxAGG/AGGxGG");
-  strcpy(sd_spacer[19], "5-10bp");
-  strcpy(sd_string[20], "AGGAG/GGAGG");
-  strcpy(sd_spacer[20], "11-12bp");
-  strcpy(sd_string[21], "AGGAG");
-  strcpy(sd_spacer[21], "3-4bp");
-  strcpy(sd_string[22], "AGGAG");
-  strcpy(sd_spacer[22], "5-10bp");
-  strcpy(sd_string[23], "GGAGG");
-  strcpy(sd_spacer[23], "3-4bp");
-  strcpy(sd_string[24], "GGAGG");
-  strcpy(sd_spacer[24], "5-10bp");
-  strcpy(sd_string[25], "AGGAGG");
-  strcpy(sd_spacer[25], "11-12bp");
-  strcpy(sd_string[26], "AGGAGG");
-  strcpy(sd_spacer[26], "3-4bp");
-  strcpy(sd_string[27], "AGGAGG");
-  strcpy(sd_spacer[27], "5-10bp");
+  char qt[10];
+  static const char * const type_string[4] = { "ATG", "GTG", "TTG" , "Edge" };
+  static const char * const sd_string[28] = {
+    "None", "GGA/GAG/AGG", "3Base/5BMM", "4Base/6BMM", "AGxAG",
+    "AGxAG", "GGA/GAG/AGG", "GGxGG", "GGxGG", "AGxAG",
+    "AGGAG(G)/GGAGG", "AGGA/GGAG/GAGG", "AGGA/GGAG/GAGG", "GGA/GAG/AGG",
+    "GGxGG", "AGGA", "GGAG/GAGG", "AGxAGG/AGGxGG", "AGxAGG/AGGxGG",
+    "AGxAGG/AGGxGG", "AGGAG/GGAGG", "AGGAG", "AGGAG", "GGAGG",
+    "GGAGG", "AGGAGG", "AGGAGG", "AGGAGG"
+  };
+  static const char * const sd_spacer[28] = {
+    "None", "3-4bp", "13-15bp", "13-15bp", "11-12bp",
+    "3-4bp", "11-12bp", "11-12bp", "3-4bp", "5-10bp",
+    "13-15bp", "3-4bp", "11-12bp", "5-10bp",
+    "5-10bp", "5-10bp", "5-10bp", "11-12bp", "3-4bp",
+    "5-10bp", "11-12bp", "3-4bp", "5-10bp", "3-4bp",
+    "5-10bp", "11-12bp", "3-4bp", "5-10bp"
+  };
 
   for(i = 0; i < ng; i++) {
+    int n = 0;
     ndx = genes[i].start_ndx;
     sndx = genes[i].stop_ndx;
 
@@ -275,52 +265,57 @@ void record_gene_data(struct _gene *genes, int ng, struct _node *nod,
     if(nod[ndx].edge == 1) st_type = 3;
     else st_type = nod[ndx].type;
 
-    sprintf(genes[i].gene_data, "ID=%d_%d;partial=%d%d;start_type=%s;", sctr, 
-            i+1, partial_left, partial_right, type_string[st_type]);
+    n = snprintf(genes[i].gene_data, sizeof(genes[i].gene_data),
+                 "ID=%d_%d;partial=%d%d;start_type=%s;", sctr,
+                 i+1, partial_left, partial_right, type_string[st_type]);
 
     /* Record rbs data */
     rbs1 = tinf->rbs_wt[nod[ndx].rbs[0]]*tinf->st_wt;
     rbs2 = tinf->rbs_wt[nod[ndx].rbs[1]]*tinf->st_wt;
     if(tinf->uses_sd == 1) {
       if(rbs1 > rbs2)
-        sprintf(genes[i].gene_data, "%srbs_motif=%s;rbs_spacer=%s", 
-                genes[i].gene_data, sd_string[nod[ndx].rbs[0]], 
-                sd_spacer[nod[ndx].rbs[0]]);
+        n += snprintf(genes[i].gene_data + n, sizeof(genes[i].gene_data) - (size_t)n,
+                      "rbs_motif=%s;rbs_spacer=%s",
+                      sd_string[nod[ndx].rbs[0]],
+                      sd_spacer[nod[ndx].rbs[0]]);
       else
-        sprintf(genes[i].gene_data, "%srbs_motif=%s;rbs_spacer=%s", 
-                genes[i].gene_data, sd_string[nod[ndx].rbs[1]], 
-                sd_spacer[nod[ndx].rbs[1]]);
+        n += snprintf(genes[i].gene_data + n, sizeof(genes[i].gene_data) - (size_t)n,
+                      "rbs_motif=%s;rbs_spacer=%s",
+                      sd_string[nod[ndx].rbs[1]],
+                      sd_spacer[nod[ndx].rbs[1]]);
     }
     else {
       mer_text(qt, nod[ndx].mot.len, nod[ndx].mot.ndx);
       if(tinf->no_mot > -0.5 && rbs1 > rbs2 && rbs1 > nod[ndx].mot.score *
          tinf->st_wt)
-        sprintf(genes[i].gene_data, "%srbs_motif=%s;rbs_spacer=%s", 
-                genes[i].gene_data, sd_string[nod[ndx].rbs[0]], 
-                sd_spacer[nod[ndx].rbs[0]]);
+        n += snprintf(genes[i].gene_data + n, sizeof(genes[i].gene_data) - (size_t)n,
+                      "rbs_motif=%s;rbs_spacer=%s",
+                      sd_string[nod[ndx].rbs[0]],
+                      sd_spacer[nod[ndx].rbs[0]]);
       else if(tinf->no_mot > -0.5 && rbs2 >= rbs1 && rbs2 > nod[ndx].mot.score *
               tinf->st_wt)
-        sprintf(genes[i].gene_data, "%srbs_motif=%s;rbs_spacer=%s", 
-                genes[i].gene_data, sd_string[nod[ndx].rbs[1]], 
-                sd_spacer[nod[ndx].rbs[1]]);
-      else if(nod[ndx].mot.len == 0) 
-        sprintf(genes[i].gene_data, "%srbs_motif=None;rbs_spacer=None", 
-                genes[i].gene_data);
-      else sprintf(genes[i].gene_data, "%srbs_motif=%s;rbs_spacer=%dbp", 
-                   genes[i].gene_data, qt, nod[ndx].mot.spacer);
+        n += snprintf(genes[i].gene_data + n, sizeof(genes[i].gene_data) - (size_t)n,
+                      "rbs_motif=%s;rbs_spacer=%s",
+                      sd_string[nod[ndx].rbs[1]],
+                      sd_spacer[nod[ndx].rbs[1]]);
+      else if(nod[ndx].mot.len == 0)
+        n += snprintf(genes[i].gene_data + n, sizeof(genes[i].gene_data) - (size_t)n,
+                      "rbs_motif=None;rbs_spacer=None");
+      else
+        n += snprintf(genes[i].gene_data + n, sizeof(genes[i].gene_data) - (size_t)n,
+                      "rbs_motif=%s;rbs_spacer=%dbp",
+                      qt, nod[ndx].mot.spacer);
     }
-    sprintf(genes[i].gene_data, "%s;gc_cont=%.3f", genes[i].gene_data, 
-            nod[ndx].gc_cont);
+    snprintf(genes[i].gene_data + n, sizeof(genes[i].gene_data) - (size_t)n,
+             ";gc_cont=%.3f", nod[ndx].gc_cont);
 
     /* Record score data */
-    confidence = calculate_confidence(nod[ndx].cscore + nod[ndx].sscore, 
+    confidence = calculate_confidence(nod[ndx].cscore + nod[ndx].sscore,
                                       tinf->st_wt);
-    sprintf(genes[i].score_data, 
-     "conf=%.2f;score=%.2f;cscore=%.2f;sscore=%.2f;rscore=%.2f;uscore=%.2f;",
-     confidence, nod[ndx].cscore+nod[ndx].sscore,nod[ndx].cscore, 
-     nod[ndx].sscore, nod[ndx].rscore, nod[ndx].uscore);
-    sprintf(genes[i].score_data, "%stscore=%.2f;", genes[i].score_data, 
-            nod[ndx].tscore);
+    snprintf(genes[i].score_data, sizeof(genes[i].score_data),
+             "conf=%.2f;score=%.2f;cscore=%.2f;sscore=%.2f;rscore=%.2f;uscore=%.2f;tscore=%.2f;",
+             confidence, nod[ndx].cscore+nod[ndx].sscore, nod[ndx].cscore,
+             nod[ndx].sscore, nod[ndx].rscore, nod[ndx].uscore, nod[ndx].tscore);
   }
 
 }
@@ -335,19 +330,22 @@ void print_genes(FILE *fp, struct _gene *genes, int ng, struct _node *nod,
   char seq_data[MAX_LINE*2], run_data[MAX_LINE];
 
   /* Initialize sequence data */
-  sprintf(seq_data, "seqnum=%d;seqlen=%d;seqhdr=\"%s\"", sctr, slen, header);
+  snprintf(seq_data, sizeof(seq_data), "seqnum=%d;seqlen=%d;seqhdr=\"%s\"",
+           sctr, slen, header);
 
   /* Initialize run data string */
   if(is_meta == 0) {
-    sprintf(run_data, "version=Prodigal.v%s;run_type=Single;", version);
-    sprintf(run_data, "%smodel=\"Ab initio\";", run_data);
+    snprintf(run_data, sizeof(run_data),
+             "version=Prodigal.v%s;run_type=Single;model=\"Ab initio\";"
+             "gc_cont=%.2f;transl_table=%d;uses_sd=%d",
+             version, tinf->gc*100.0, tinf->trans_table, tinf->uses_sd);
   }
   else {
-    sprintf(run_data, "version=Prodigal.v%s;run_type=Metagenomic;", version);
-    sprintf(run_data, "%smodel=\"%s\";", run_data, mdesc);
+    snprintf(run_data, sizeof(run_data),
+             "version=Prodigal.v%s;run_type=Metagenomic;model=\"%s\";"
+             "gc_cont=%.2f;transl_table=%d;uses_sd=%d",
+             version, mdesc, tinf->gc*100.0, tinf->trans_table, tinf->uses_sd);
   }
-  sprintf(run_data, "%sgc_cont=%.2f;transl_table=%d;uses_sd=%d", run_data, 
-          tinf->gc*100.0, tinf->trans_table, tinf->uses_sd);
 
   strcpy(left, "");
   strcpy(right, "");

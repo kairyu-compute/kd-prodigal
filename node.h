@@ -4,6 +4,9 @@
 
     Code Author:  Doug Hyatt
 
+    Modified in TervurenCDS 0.1.0rc1 (2026): dynamic node buffer growth and
+    score_nodes_ex option to skip invariant ORF GC recomputation.
+
     This program is free software: you can redistribute it and/or modify
     it under the terms of the GNU General Public License as published by
     the Free Software Foundation, either version 3 of the License, or
@@ -74,6 +77,8 @@ struct _node {
 
 int add_nodes(unsigned char *, unsigned char *, int, struct _node *, int,
               mask *, int, struct _training *);
+int add_nodes_grow(unsigned char *, unsigned char *, int, struct _node **,
+                   int *, int, mask *, int, struct _training *);
 void reset_node_scores(struct _node *, int);
 int compare_nodes(const void *, const void *);
 int stopcmp_nodes(const void *, const void *);
@@ -88,6 +93,8 @@ void calc_amino_bg(struct _training *, unsigned char *, unsigned char *, int,
 
 void score_nodes(unsigned char *, unsigned char *, int, struct _node *, int,
                  struct _training *, int, int);
+void score_nodes_ex(unsigned char *, unsigned char *, int, struct _node *, int,
+                    struct _training *, int, int, int);
 void raw_coding_score(unsigned char *, unsigned char *, int, struct _node *,
                       int, struct _training *);
 void calc_orf_gc(unsigned char *, unsigned char *, int, struct _node *, int, 
@@ -99,7 +106,31 @@ void score_upstream_composition(unsigned char *, int, struct _node *,
 
 void determine_sd_usage(struct _training *);
 
-double intergenic_mod(struct _node *, struct _node *, struct _training *);
+static inline double intergenic_mod(struct _node *n1, struct _node *n2,
+                                    struct _training *tinf) {
+  int dist;
+  double rval = 0.0, ovlp = 0.0;
+  if((n1->strand == 1 && n2->strand == 1 &&
+     (n1->ndx + 2 == n2->ndx || n1->ndx - 1 == n2->ndx)) ||
+    (n1->strand == -1 && n2->strand == -1 &&
+     (n1->ndx + 2 == n2->ndx || n1->ndx - 1 == n2->ndx))) {
+    if(n1->strand == 1 && n2->rscore < 0) rval -= n2->rscore;
+    if(n1->strand == -1 && n1->rscore < 0) rval -= n1->rscore;
+    if(n1->strand == 1 && n2->uscore < 0) rval -= n2->uscore;
+    if(n1->strand == -1 && n1->uscore < 0) rval -= n1->uscore;
+  }
+  dist = abs(n1->ndx - n2->ndx);
+  if(n1->strand == 1 && n2->strand == 1 && n1->ndx + 2 >= n2->ndx) ovlp = 1;
+  else if(n1->strand == -1 && n2->strand == -1 && n1->ndx >= n2->ndx + 2)
+    ovlp = 1;
+  if(dist > 3 * OPER_DIST || n1->strand != n2->strand) {
+    rval -= 0.15 * tinf->st_wt;
+  }
+  else if((dist <= OPER_DIST && ovlp == 0) || dist < 0.25 * OPER_DIST) {
+    rval += (2.0 - (double)(dist) / OPER_DIST) * 0.15 * tinf->st_wt;
+  }
+  return rval;
+}
 
 void train_starts_sd(unsigned char *, unsigned char *, int, struct _node *,
                         int, struct _training *);

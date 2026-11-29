@@ -1,0 +1,102 @@
+name: TervurenCDS CI
+
+on:
+  push:
+    branches: ["main", "release/*"]
+    tags: ["v*"]
+  pull_request:
+  workflow_dispatch:
+
+jobs:
+  build-and-verify:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [macos-15, ubuntu-24.04-arm, ubuntu-24.04]
+
+    runs-on: ${{ matrix.os }}
+
+    steps:
+      - name: Checkout TervurenCDS (full history for pinned v2.6.3 baseline)
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: Install system dependencies (Linux)
+        if: runner.os == 'Linux'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y \
+            build-essential \
+            pkg-config \
+            libdeflate-dev \
+            zlib1g-dev \
+            python3
+
+      - name: Install system dependencies (macOS)
+        if: runner.os == 'macOS'
+        run: |
+          brew install libdeflate pkg-config
+
+      - name: Verify GPL-3.0 LICENSE and THIRD_PARTY_NOTICES.md
+        run: |
+          grep -q "GNU GENERAL PUBLIC LICENSE" LICENSE
+          grep -q "Version 3, 29 June 2007" LICENSE
+          test -f THIRD_PARTY_NOTICES.md
+          echo "Verified GPL-3.0 LICENSE and THIRD_PARTY_NOTICES.md."
+
+      - name: Build stock Prodigal v2.6.3 baseline from pinned upstream commit
+        run: |
+          UPSTREAM_SHA="004218fbeb2cf54fe12d88ec2eede6a27d70ebf7"
+          git cat-file -e "${UPSTREAM_SHA}^{commit}"
+          rm -rf /tmp/stock-prodigal-src
+          mkdir -p /tmp/stock-prodigal-src
+          git archive "${UPSTREAM_SHA}" | tar -x -C /tmp/stock-prodigal-src
+          if [[ "${{ runner.os }}" == "macOS" ]]; then
+            NCPU="$(sysctl -n hw.ncpu)"
+            make -C /tmp/stock-prodigal-src CC=clang -j"${NCPU}" prodigal
+          else
+            NCPU="$(nproc)"
+            make -C /tmp/stock-prodigal-src CC=gcc -j"${NCPU}" prodigal
+          fi
+          cp /tmp/stock-prodigal-src/prodigal /tmp/stock-prodigal
+          /tmp/stock-prodigal -v
+
+      - name: Verify zlib fallback build (USE_LIBDEFLATE=0)
+        run: |
+          if [[ "${{ runner.os }}" == "macOS" ]]; then
+            NCPU="$(sysctl -n hw.ncpu)"
+            CC_BIN=clang
+          else
+            NCPU="$(nproc)"
+            CC_BIN=gcc
+          fi
+          make distclean
+          make CC="${CC_BIN}" USE_LIBDEFLATE=0 -j"${NCPU}" tervurencds
+          ./tervurencds -v 2>&1 | grep -q "gzip=zlib"
+
+      - name: Build TervurenCDS with native libdeflate (-O3, zero warnings)
+        run: |
+          if [[ "${{ runner.os }}" == "macOS" ]]; then
+            NCPU="$(sysctl -n hw.ncpu)"
+            CC_BIN=clang
+          else
+            NCPU="$(nproc)"
+            CC_BIN=gcc
+          fi
+          make distclean
+          make CC="${CC_BIN}" USE_LIBDEFLATE=1 CFLAGS="-Werror" -j"${NCPU}" tervurencds
+          ./tervurencds -v 2>&1 | grep -q "gzip=libdeflate"
+          if [[ "${{ runner.os }}" == "macOS" ]]; then
+            otool -L ./tervurencds | tee /tmp/linkage.txt
+            grep -q "libdeflate" /tmp/linkage.txt
+          else
+            ldd ./tervurencds | tee /tmp/linkage.txt
+            grep -q "libdeflate" /tmp/linkage.txt
+          fi
+
+      - name: Run differential byte-for-byte parity suite (0 diffs vs stock Prodigal v2.6.3)
+        run: |
+          python3 tests/ci_tervurencds_parity.py \
+            --stock /tmp/stock-prodigal \
+            --tervurencds ./tervurencds

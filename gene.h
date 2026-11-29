@@ -4,6 +4,9 @@
 
     Code Author:  Doug Hyatt
 
+    Modified in TervurenCDS 0.1.0rc1 (2026): dynamic gene buffer growth and
+    non-overlapping snprintf formatting.
+
     This program is free software: you can redistribute it and/or modify
     it under the terms of the GNU General Public License as published by
     the Free Software Foundation, either version 3 of the License, or
@@ -38,6 +41,7 @@ struct _gene {
 };
 
 int add_genes(struct _gene *, struct _node *, int);
+int add_genes_grow(struct _gene **, int *, struct _node *, int);
 void record_gene_data(struct _gene *, int, struct _node *, struct _training *,
                       int);
 void tweak_final_starts(struct _gene *, int, struct _node *, int, struct

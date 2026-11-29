@@ -4,6 +4,9 @@
 
     Code Author:  Doug Hyatt
 
+    Modified in TervurenCDS 0.1.0rc1 (2026): bitmap operations moved to static
+    inline definitions in bitmap.h; retain compilation unit cleanly.
+
     This program is free software: you can redistribute it and/or modify
     it under the terms of the GNU General Public License as published by
     the Free Software Foundation, either version 3 of the License, or
@@ -20,22 +23,7 @@
 
 #include "bitmap.h"
 
-/* Test a bit, 0 = not set, 1 = set */
-unsigned char test(unsigned char *bm, int ndx) {
-  return ( bm[ndx>>3] & (1 << (ndx&0x07))?1:0 ); 
-}
-
-/* Clear a bit (set it to 0) */
-void clear(unsigned char *bm, int ndx) {
-  bm[ndx>>3] &= ~(1 << (ndx&0x07));
-}
-
-/* Set a bit to 1 */
-void set(unsigned char *bm, int ndx) {
-  bm[ndx>>3] |= (1 << (ndx&0x07));
-}
-
-/* Flip a bit's value 0->1 or 1->0 */
-void toggle(unsigned char *bm, int ndx) {
-  bm[ndx>>3] ^= (1 << (ndx&0x07)); 
+/* External non-inline entry points preserved for link compatibility */
+unsigned char bitmap_test_fn(const unsigned char *bm, int ndx) {
+  return test(bm, ndx);
 }
