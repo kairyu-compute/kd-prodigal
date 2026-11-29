@@ -57,7 +57,14 @@ jobs:
             make -C /tmp/stock-prodigal-src CC=clang -j"${NCPU}" prodigal
           else
             NCPU="$(nproc)"
-            make -C /tmp/stock-prodigal-src CC=gcc -j"${NCPU}" prodigal
+            # Upstream Prodigal v2.6.3 (2016) uses overlapping sprintf(buf,"%s...",buf)
+            # in gene.c/node.c, which Ubuntu 24.04 default -D_FORTIFY_SOURCE=3 truncates.
+            # Disable fortify ONLY when compiling the unmodified 2016 stock baseline;
+            # TervurenCDS itself fixes this UB and builds with full Ubuntu hardening.
+            gcc -O1 -c -o /tmp/stock-prodigal-src/training.o /tmp/stock-prodigal-src/training.c
+            make -C /tmp/stock-prodigal-src CC=gcc \
+              CFLAGS="-U_FORTIFY_SOURCE -D_FORTIFY_SOURCE=0 -fno-builtin-sprintf -O3" \
+              -j"${NCPU}" prodigal
           fi
           cp /tmp/stock-prodigal-src/prodigal /tmp/stock-prodigal
           /tmp/stock-prodigal -v

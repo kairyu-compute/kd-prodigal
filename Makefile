@@ -80,6 +80,12 @@ all: $(TARGET)
 $(TARGET): $(OBJECTS)
 	$(CC) $(ALL_CFLAGS) -o $@ $^ $(LFLAGS)
 
+# training.c holds 25 MB of static model initializers run once at startup;
+# compiling it at -O1 avoids multi-minute GCC compile times without affecting
+# runtime speed (all compute units compile at -O3).
+training.o: training.c training.h
+	$(CC) $(patsubst -O3,-O1,$(ALL_CFLAGS)) -c -o $@ $<
+
 %.o: %.c $(HEADERS)
 	$(CC) $(ALL_CFLAGS) -c -o $@ $<
 
