@@ -62,19 +62,6 @@ jobs:
           cp /tmp/stock-prodigal-src/prodigal /tmp/stock-prodigal
           /tmp/stock-prodigal -v
 
-      - name: Verify zlib fallback build (USE_LIBDEFLATE=0)
-        run: |
-          if [[ "${{ runner.os }}" == "macOS" ]]; then
-            NCPU="$(sysctl -n hw.ncpu)"
-            CC_BIN=clang
-          else
-            NCPU="$(nproc)"
-            CC_BIN=gcc
-          fi
-          make distclean
-          make CC="${CC_BIN}" USE_LIBDEFLATE=0 -j"${NCPU}" tervurencds
-          ./tervurencds -v 2>&1 | grep -q "gzip=zlib"
-
       - name: Build TervurenCDS with native libdeflate (-O3, zero warnings)
         run: |
           if [[ "${{ runner.os }}" == "macOS" ]]; then
@@ -97,6 +84,20 @@ jobs:
 
       - name: Run differential byte-for-byte parity suite (0 diffs vs stock Prodigal v2.6.3)
         run: |
+          python3 tests/ci_tervurencds_parity.py \
+            --stock /tmp/stock-prodigal \
+            --tervurencds ./tervurencds
+
+      - name: Verify zlib fallback build (USE_LIBDEFLATE=0) without recompiling training.o
+        run: |
+          if [[ "${{ runner.os }}" == "macOS" ]]; then
+            CC_BIN=clang
+          else
+            CC_BIN=gcc
+          fi
+          rm -f terv_io.o tervurencds
+          make CC="${CC_BIN}" USE_LIBDEFLATE=0 CFLAGS="-Werror" tervurencds
+          ./tervurencds -v 2>&1 | grep -q "gzip=zlib"
           python3 tests/ci_tervurencds_parity.py \
             --stock /tmp/stock-prodigal \
             --tervurencds ./tervurencds

@@ -241,6 +241,8 @@ def main() -> int:
     parser.add_argument("--meta-gz", type=Path, default=None, help="Gzipped multi-contig metagenome .fa.gz")
     parser.add_argument("--multi-single-fa", type=Path, default=None, help="Optional multi-contig single-genome FASTA")
     args = parser.parse_args()
+    args.stock = args.stock.resolve()
+    args.tervurencds = args.tervurencds.resolve()
 
     comparisons = 0
 
