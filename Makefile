@@ -27,7 +27,7 @@ CC     ?= cc
 USE_LIBDEFLATE ?= auto
 USE_ZLIB       ?= auto
 
-BASE_CFLAGS := -std=c11 -D_POSIX_C_SOURCE=200809L -pedantic -Wall -O3
+BASE_CFLAGS := -std=gnu11 -D_POSIX_C_SOURCE=200809L -pedantic -Wall -O3
 EXTRA_CPPFLAGS :=
 EXTRA_LIBS     := -lm -lpthread
 
